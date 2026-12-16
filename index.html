@@ -130,8 +130,17 @@
 			status.textContent = 'Connecting to camera…';
 
 			try {
-				if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.MediaSource) {
-					throw new Error('This browser does not support delayed camera playback.');
+				if (!window.isSecureContext) {
+					throw new Error('Camera access requires HTTPS. Open the secure https:// address.');
+				}
+				if (!navigator.mediaDevices?.getUserMedia) {
+					throw new Error('Camera access is unavailable. Check Safari camera permissions and reload the page.');
+				}
+				if (!window.MediaRecorder) {
+					throw new Error('This Safari version does not support camera recording. Update iOS and Safari.');
+				}
+				if (!window.MediaSource || typeof window.MediaSource.isTypeSupported !== 'function') {
+					throw new Error('This Safari version does not support delayed playback. Update iOS; other iPhone browsers may have the same limitation.');
 				}
 				const mimeType = selectSupportedFormat();
 				if (!mimeType) {
