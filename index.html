@@ -53,10 +53,15 @@
 			delayValue.textContent = delaySlider.value;
 		});
 
-		function selectSupportedFormat() {
-			return supportedFormats.find(format =>
-				MediaRecorder.isTypeSupported(format) && MediaSource.isTypeSupported(format)
-			);
+		function selectPlaybackFormat() {
+			const mediaSourceTypes = [...new Set([window.MediaSource, window.ManagedMediaSource].filter(Boolean))];
+			for (const MediaSourceType of mediaSourceTypes) {
+				if (typeof MediaSourceType.isTypeSupported !== 'function') continue;
+				const mimeType = supportedFormats.find(format =>
+					MediaRecorder.isTypeSupported(format) && MediaSourceType.isTypeSupported(format)
+				);
+				if (mimeType) return { MediaSourceType, mimeType };
+			}
 		}
 
 		function releaseChunks() {
@@ -139,24 +144,23 @@
 				if (!window.MediaRecorder) {
 					throw new Error('This Safari version does not support camera recording. Update iOS and Safari.');
 				}
-				if (!window.MediaSource || typeof window.MediaSource.isTypeSupported !== 'function') {
-					throw new Error('This Safari version does not support delayed playback. Update iOS; other iPhone browsers may have the same limitation.');
-				}
-				const mimeType = selectSupportedFormat();
-				if (!mimeType) {
-					throw new Error('This browser cannot stream a recording format supported by delayed playback.');
+				const playbackFormat = selectPlaybackFormat();
+				if (!playbackFormat) {
+					throw new Error('This Safari version does not support a compatible delayed playback format. Update iOS or use a native/server-based solution.');
 				}
 
 				stream = await navigator.mediaDevices.getUserMedia({
 					audio: true,
 					video: { facingMode: 'environment' }
 				});
+				const { MediaSourceType, mimeType } = playbackFormat;
 				activeDelay = Number(delaySlider.value) * 1000;
 				pendingChunks = [];
 				playbackStarted = false;
 				recordingStopped = false;
 				playbackFailed = false;
-				mediaSource = new MediaSource();
+				mediaSource = new MediaSourceType();
+				if (MediaSourceType === window.ManagedMediaSource) playback.disableRemotePlayback = true;
 				playbackUrl = URL.createObjectURL(mediaSource);
 				playback.src = playbackUrl;
 				await new Promise((resolve, reject) => {
