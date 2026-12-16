@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<title>Delayed Video Playback</title>
+	<style>
+		body { font: 16px -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px; margin: 0 auto; padding: 20px; }
+		video { display: block; width: 100%; margin: 12px 0; background: #111; border-radius: 8px; }
+		button { font: inherit; padding: 10px 16px; margin: 4px 4px 4px 0; }
+		input[type="range"] { width: 100%; }
+		#status { min-height: 1.5em; }
+	</style>
+</head>
+<body>
+	<h1>Delayed Video Playback</h1>
+
+	<label for="delay">Playback delay: <strong><span id="delayValue">5</span> seconds</strong></label>
+	<input id="delay" type="range" min="0" max="120" value="5" step="1">
+
+	<video id="camera" autoplay muted playsinline></video>
+	<button id="record">Start recording</button>
+	<button id="stop" disabled>Stop recording</button>
+	<p id="status" role="status">Choose a delay, then start recording.</p>
+
+	<h2>Playback</h2>
+	<video id="playback" controls playsinline></video>
+
+	<script>
+		const camera = document.getElementById('camera');
+		const playback = document.getElementById('playback');
+		const recordButton = document.getElementById('record');
+		const stopButton = document.getElementById('stop');
+		const delaySlider = document.getElementById('delay');
+		const delayValue = document.getElementById('delayValue');
+		const status = document.getElementById('status');
+		let stream;
+		let recorder;
+		let chunks = [];
+		let playbackUrl;
+		let playbackTimer;
+
+		delaySlider.addEventListener('input', () => {
+			delayValue.textContent = delaySlider.value;
+		});
+
+		recordButton.addEventListener('click', async () => {
+			if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+				status.textContent = 'Camera recording is not supported by this browser.';
+				return;
+			}
+			try {
+				clearTimeout(playbackTimer);
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: true,
+					video: { facingMode: 'environment' }
+				});
+				camera.srcObject = stream;
+				const formats = ['video/mp4;codecs=h264,aac', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+				const mimeType = formats.find(type => MediaRecorder.isTypeSupported(type));
+				recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+				chunks = [];
+				recorder.ondataavailable = event => {
+					if (event.data.size) chunks.push(event.data);
+				};
+				recorder.onstop = () => {
+					const blob = new Blob(chunks, { type: recorder.mimeType || 'video/mp4' });
+					stream.getTracks().forEach(track => track.stop());
+					camera.srcObject = null;
+					const delay = Number(delaySlider.value);
+					status.textContent = delay ? `Recording saved. Playback starts in ${delay} seconds.` : 'Recording saved. Starting playback…';
+					playbackTimer = setTimeout(() => {
+						if (playbackUrl) URL.revokeObjectURL(playbackUrl);
+						playbackUrl = URL.createObjectURL(blob);
+						playback.src = playbackUrl;
+						playback.play().catch(() => {
+							status.textContent = 'Recording ready. Press play to watch it.';
+						});
+						status.textContent = 'Playing recording.';
+					}, delay * 1000);
+				};
+				recorder.start();
+				recordButton.disabled = true;
+				stopButton.disabled = false;
+				status.textContent = 'Recording…';
+			} catch (error) {
+				if (stream) stream.getTracks().forEach(track => track.stop());
+				camera.srcObject = null;
+				status.textContent = `Could not start camera: ${error.message}`;
+			}
+		});
+
+		stopButton.addEventListener('click', () => {
+			if (recorder && recorder.state !== 'inactive') {
+				recorder.stop();
+				recordButton.disabled = false;
+				stopButton.disabled = true;
+			}
+		});
+	</script>
+</body>
+</html>
