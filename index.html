@@ -3,7 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-	<title>Delayed Video Playback</title>
+	<title>Sport - Delayed Camera Playback</title>
 	<style>
 		body { font: 16px -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px; margin: 0 auto; padding: 20px; }
 		video { display: block; width: 100%; margin: 12px 0; background: #111; border-radius: 8px; }
@@ -13,90 +13,198 @@
 	</style>
 </head>
 <body>
-	<h1>Delayed Video Playback</h1>
+	<h1>Sport</h1>
 
 	<label for="delay">Playback delay: <strong><span id="delayValue">5</span> seconds</strong></label>
 	<input id="delay" type="range" min="0" max="120" value="5" step="1">
 
-	<video id="camera" autoplay muted playsinline></video>
-	<button id="record">Start recording</button>
-	<button id="stop" disabled>Stop recording</button>
-	<p id="status" role="status">Choose a delay, then start recording.</p>
-
-	<h2>Playback</h2>
-	<video id="playback" controls playsinline></video>
+	<video id="playback" controls autoplay muted playsinline></video>
+	<button id="start">Start</button>
+	<button id="stop" disabled>Stop</button>
+	<p id="status" role="status">Set up your camera, then press Start.</p>
 
 	<script>
-		const camera = document.getElementById('camera');
 		const playback = document.getElementById('playback');
-		const recordButton = document.getElementById('record');
+		const startButton = document.getElementById('start');
 		const stopButton = document.getElementById('stop');
 		const delaySlider = document.getElementById('delay');
 		const delayValue = document.getElementById('delayValue');
 		const status = document.getElementById('status');
+		const supportedFormats = [
+			'video/webm;codecs=vp8,opus',
+			'video/webm;codecs=vp9,opus',
+			'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+			'video/webm',
+			'video/mp4'
+		];
 		let stream;
 		let recorder;
-		let chunks = [];
+		let mediaSource;
+		let sourceBuffer;
 		let playbackUrl;
-		let playbackTimer;
+		let pendingChunks = [];
+		let appendTimer;
+		let activeDelay = 0;
+		let playbackStarted = false;
+		let recordingStopped = false;
+		let playbackFailed = false;
 
 		delaySlider.addEventListener('input', () => {
 			delayValue.textContent = delaySlider.value;
 		});
 
-		recordButton.addEventListener('click', async () => {
-			if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-				status.textContent = 'Camera recording is not supported by this browser.';
+		function selectSupportedFormat() {
+			return supportedFormats.find(format =>
+				MediaRecorder.isTypeSupported(format) && MediaSource.isTypeSupported(format)
+			);
+		}
+
+		function releaseChunks() {
+			if (!sourceBuffer || sourceBuffer.updating) return;
+			if (!pendingChunks.length) {
+				if (recordingStopped && mediaSource.readyState === 'open') mediaSource.endOfStream();
 				return;
 			}
+
+			const chunk = pendingChunks[0];
+			if (!chunk.data) return;
+			const wait = chunk.readyAt - performance.now();
+			if (wait > 0) {
+				appendTimer = setTimeout(releaseChunks, wait);
+				return;
+			}
+
+			pendingChunks.shift();
 			try {
-				clearTimeout(playbackTimer);
+				sourceBuffer.appendBuffer(chunk.data);
+			} catch (error) {
+				playbackFailed = true;
+				status.textContent = `Could not stream the recording: ${error.message}`;
+				stopRecording(true);
+			}
+		}
+
+		playback.addEventListener('ended', () => {
+			if (recordingStopped && !playbackFailed) {
+				startButton.disabled = false;
+				status.textContent = 'Playback finished. Press Start to begin again.';
+			}
+		});
+
+		function handleBufferUpdate() {
+			if (!playbackStarted && sourceBuffer.buffered.length) {
+				playbackStarted = true;
+				playback.play().then(() => {
+					status.textContent = 'Delayed playback is live.';
+				}).catch(error => {
+					status.textContent = `Could not start playback: ${error.message}`;
+				});
+			}
+			if (sourceBuffer.buffered.length && playback.currentTime > 30) {
+				const bufferedStart = sourceBuffer.buffered.start(0);
+				const removeEnd = playback.currentTime - 30;
+				if (removeEnd > bufferedStart) {
+					sourceBuffer.remove(bufferedStart, removeEnd);
+					return;
+				}
+			}
+			releaseChunks();
+		}
+
+		function stopRecording(allowRestart = false) {
+			clearTimeout(appendTimer);
+			if (recorder && recorder.state !== 'inactive') {
+				recorder.stop();
+			}
+			if (stream) {
+				stream.getTracks().forEach(track => track.stop());
+				stream = null;
+			}
+			startButton.disabled = !allowRestart;
+			stopButton.disabled = true;
+			releaseChunks();
+		}
+
+		async function startRecording() {
+			startButton.disabled = true;
+			status.textContent = 'Connecting to camera…';
+
+			try {
+				if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.MediaSource) {
+					throw new Error('This browser does not support delayed camera playback.');
+				}
+				const mimeType = selectSupportedFormat();
+				if (!mimeType) {
+					throw new Error('This browser cannot stream a recording format supported by delayed playback.');
+				}
+
 				stream = await navigator.mediaDevices.getUserMedia({
 					audio: true,
 					video: { facingMode: 'environment' }
 				});
-				camera.srcObject = stream;
-				const formats = ['video/mp4;codecs=h264,aac', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
-				const mimeType = formats.find(type => MediaRecorder.isTypeSupported(type));
-				recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-				chunks = [];
-				recorder.ondataavailable = event => {
-					if (event.data.size) chunks.push(event.data);
-				};
-				recorder.onstop = () => {
-					const blob = new Blob(chunks, { type: recorder.mimeType || 'video/mp4' });
-					stream.getTracks().forEach(track => track.stop());
-					camera.srcObject = null;
-					const delay = Number(delaySlider.value);
-					status.textContent = delay ? `Recording saved. Playback starts in ${delay} seconds.` : 'Recording saved. Starting playback…';
-					playbackTimer = setTimeout(() => {
-						if (playbackUrl) URL.revokeObjectURL(playbackUrl);
-						playbackUrl = URL.createObjectURL(blob);
-						playback.src = playbackUrl;
-						playback.play().catch(() => {
-							status.textContent = 'Recording ready. Press play to watch it.';
+				activeDelay = Number(delaySlider.value) * 1000;
+				pendingChunks = [];
+				playbackStarted = false;
+				recordingStopped = false;
+				playbackFailed = false;
+				mediaSource = new MediaSource();
+				playbackUrl = URL.createObjectURL(mediaSource);
+				playback.src = playbackUrl;
+				await new Promise((resolve, reject) => {
+					mediaSource.addEventListener('sourceopen', resolve, { once: true });
+					mediaSource.addEventListener('error', () => reject(new Error('Could not open the playback stream.')), { once: true });
+				});
+
+				sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+				sourceBuffer.addEventListener('updateend', handleBufferUpdate);
+				sourceBuffer.addEventListener('error', () => {
+					playbackFailed = true;
+					status.textContent = 'The delayed playback stream encountered an error.';
+					stopRecording(true);
+				});
+
+				recorder = new MediaRecorder(stream, { mimeType });
+				recorder.addEventListener('dataavailable', event => {
+					if (event.data.size) {
+						const chunk = { data: null, readyAt: performance.now() + activeDelay };
+						pendingChunks.push(chunk);
+						event.data.arrayBuffer().then(data => {
+							chunk.data = data;
+							releaseChunks();
+						}).catch(error => {
+							playbackFailed = true;
+							status.textContent = `Could not read the recording: ${error.message}`;
+							stopRecording(true);
 						});
-						status.textContent = 'Playing recording.';
-					}, delay * 1000);
-				};
-				recorder.start();
-				recordButton.disabled = true;
+					}
+				});
+				recorder.addEventListener('stop', () => {
+					recordingStopped = true;
+					if (stream) {
+						stream.getTracks().forEach(track => track.stop());
+						stream = null;
+					}
+					releaseChunks();
+					if (!playbackFailed) status.textContent = 'Camera stopped. Delayed playback will finish.';
+				}, { once: true });
+				recorder.start(250);
 				stopButton.disabled = false;
-				status.textContent = 'Recording…';
+				status.textContent = activeDelay
+					? `Camera is on. Playback starts automatically in ${activeDelay / 1000} seconds.`
+					: 'Camera is on. Playback is starting automatically.';
 			} catch (error) {
-				if (stream) stream.getTracks().forEach(track => track.stop());
-				camera.srcObject = null;
+				if (stream) {
+					stream.getTracks().forEach(track => track.stop());
+					stream = null;
+				}
+				startButton.disabled = false;
+				stopButton.disabled = true;
 				status.textContent = `Could not start camera: ${error.message}`;
 			}
-		});
+		}
 
-		stopButton.addEventListener('click', () => {
-			if (recorder && recorder.state !== 'inactive') {
-				recorder.stop();
-				recordButton.disabled = false;
-				stopButton.disabled = true;
-			}
-		});
+		startButton.addEventListener('click', startRecording);
+		stopButton.addEventListener('click', stopRecording);
 	</script>
 </body>
 </html>
