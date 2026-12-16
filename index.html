@@ -22,6 +22,7 @@
 	<button id="start">Start</button>
 	<button id="stop" disabled>Stop</button>
 	<p id="status" role="status">Set up your camera, then press Start.</p>
+	<p id="screenStatus" role="status"></p>
 
 	<script>
 		const playback = document.getElementById('playback');
@@ -30,6 +31,7 @@
 		const delaySlider = document.getElementById('delay');
 		const delayValue = document.getElementById('delayValue');
 		const status = document.getElementById('status');
+		const screenStatus = document.getElementById('screenStatus');
 		const supportedFormats = [
 			'video/webm;codecs=vp8,opus',
 			'video/webm;codecs=vp9,opus',
@@ -48,6 +50,8 @@
 		let playbackStarted = false;
 		let recordingStopped = false;
 		let playbackFailed = false;
+		let captureActive = false;
+		let screenWakeLock;
 
 		delaySlider.addEventListener('input', () => {
 			delayValue.textContent = delaySlider.value;
@@ -63,6 +67,44 @@
 				if (mimeType) return { MediaSourceType, mimeType };
 			}
 		}
+
+		async function requestScreenWakeLock() {
+			if (!navigator.wakeLock?.request) {
+				screenStatus.textContent = 'This browser cannot prevent screen dimming. Set Auto-Lock to Never while using Sport.';
+				return;
+			}
+			try {
+				const lock = await navigator.wakeLock.request('screen');
+				if (!captureActive || document.visibilityState !== 'visible') {
+					await lock.release();
+					return;
+				}
+				screenWakeLock = lock;
+				screenStatus.textContent = 'Screen will stay awake while the camera is running.';
+				lock.addEventListener('release', () => {
+					if (screenWakeLock === lock) screenWakeLock = null;
+				}, { once: true });
+			} catch (error) {
+				screenStatus.textContent = `Could not keep the screen awake: ${error.message}. Set Auto-Lock to Never while using Sport.`;
+			}
+		}
+
+		async function releaseScreenWakeLock() {
+			const lock = screenWakeLock;
+			screenWakeLock = null;
+			if (!lock) return;
+			try {
+				await lock.release();
+			} catch (error) {
+				screenStatus.textContent = `Could not release the screen wake lock: ${error.message}`;
+			}
+		}
+
+		document.addEventListener('visibilitychange', () => {
+			if (document.visibilityState === 'visible' && captureActive && !screenWakeLock) {
+				requestScreenWakeLock();
+			}
+		});
 
 		function releaseChunks() {
 			if (!sourceBuffer || sourceBuffer.updating) return;
@@ -118,6 +160,8 @@
 
 		function stopRecording(allowRestart = false) {
 			clearTimeout(appendTimer);
+			captureActive = false;
+			releaseScreenWakeLock();
 			if (recorder && recorder.state !== 'inactive') {
 				recorder.stop();
 			}
@@ -193,6 +237,8 @@
 				});
 				recorder.addEventListener('stop', () => {
 					recordingStopped = true;
+					captureActive = false;
+					releaseScreenWakeLock();
 					if (stream) {
 						stream.getTracks().forEach(track => track.stop());
 						stream = null;
@@ -201,6 +247,8 @@
 					if (!playbackFailed) status.textContent = 'Camera stopped. Delayed playback will finish.';
 				}, { once: true });
 				recorder.start(250);
+				captureActive = true;
+				requestScreenWakeLock();
 				stopButton.disabled = false;
 				status.textContent = activeDelay
 					? `Camera is on. Playback starts automatically in ${activeDelay / 1000} seconds.`
